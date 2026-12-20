@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="format-detection" content="telephone=no, email=no, address=no">
 <title>pdfxxs</title>
-<meta name="description" content="PDF 용량 줄이기 — 파일은 브라우저 밖으로 나가지 않아요">
+<meta name="description" content="PDF·이미지 용량 줄이기">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%A4%8F%3C/text%3E%3C/svg%3E">
 <script>
   // A new soft hue on every visit; lightness and chroma stay fixed in the CSS tokens.
@@ -129,20 +129,20 @@
 <body>
 <main>
   <h1>pdfxxs</h1>
-  <p class="lede">PDF 용량 줄이기. 파일은 브라우저 밖으로 나가지 않아요.</p>
+  <p class="lede">PDF·이미지 용량 줄이기.</p>
 
   <div class="levels" role="radiogroup" aria-label="압축 강도">
     <input type="radio" name="level" id="lv-low" value="low">
-    <label for="lv-low"><b>가볍게</b><span>인쇄용</span><span>300dpi</span></label>
+    <label for="lv-low"><b>가볍게</b><span>인쇄용</span><span>300dpi</span><span>4000px</span></label>
     <input type="radio" name="level" id="lv-mid" value="mid" checked>
-    <label for="lv-mid"><b>보통</b><span>화면용</span><span>150dpi</span></label>
+    <label for="lv-mid"><b>보통</b><span>화면용</span><span>150dpi</span><span>2560px</span></label>
     <input type="radio" name="level" id="lv-high" value="high">
-    <label for="lv-high"><b>최대</b><span>메일용</span><span>72dpi</span></label>
+    <label for="lv-high"><b>최대</b><span>메일용</span><span>72dpi</span><span>1600px</span></label>
   </div>
 
   <label class="drop" id="drop">
-    <input type="file" id="pick" accept="application/pdf,.pdf" multiple>
-    <div><strong>PDF를 여기에 놓거나 눌러서 고르세요</strong>여러 개도 한 번에 돼요</div>
+    <input type="file" id="pick" accept="application/pdf,.pdf,image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" multiple>
+    <div><strong>PDF나 이미지를 여기에 놓거나 눌러서 고르세요</strong>JPG · PNG · WebP, 여러 개도 한 번에 돼요</div>
   </label>
   <p class="engine" id="engine"></p>
 
@@ -160,18 +160,45 @@
 </footer>
 
 <script>
-  // Ghostscript compiled to WebAssembly does the work, inside a Web Worker,
-  // so text stays text and only images and fonts are slimmed down.
+  // Everything runs inside a Web Worker. PDFs go through Ghostscript compiled to
+  // WebAssembly, so text stays text and only images and fonts are slimmed down.
+  // Photos are resized and re-encoded; PNGs keep their format and transparency
+  // and are reduced to a smaller colour palette by UPNG.
   const GS = 'https://cdn.jsdelivr.net/npm/@jspawn/ghostscript-wasm@0.0.2/';
+  const PNG_LIBS = [
+    'https://cdn.jsdelivr.net/npm/pako@1.0.11/dist/pako.min.js',
+    'https://cdn.jsdelivr.net/npm/upng-js@2.1.0/UPNG.js',
+  ];
 
+  // edge: longest side in pixels; quality: JPEG/WebP; colors: PNG palette size (0 = lossless).
   const LEVELS = {
-    low:  { preset: '/printer', dpi: 300 },
-    mid:  { preset: '/ebook',   dpi: 150 },
-    high: { preset: '/screen',  dpi: 72 },
+    low:  { preset: '/printer', dpi: 300, edge: 4000, quality: .85, colors: 0 },
+    mid:  { preset: '/ebook',   dpi: 150, edge: 2560, quality: .75, colors: 256 },
+    high: { preset: '/screen',  dpi: 72,  edge: 1600, quality: .6,  colors: 128 },
   };
 
   const workerSrc = `
     const GS = ${JSON.stringify(GS)};
+    const PNG_LIBS = ${JSON.stringify(PNG_LIBS)};
+
+    async function shrinkImage({ bytes, type, edge, quality, colors }) {
+      const bitmap = await createImageBitmap(new Blob([bytes], { type }));
+      const scale = Math.min(1, edge / Math.max(bitmap.width, bitmap.height));
+      const w = Math.round(bitmap.width * scale), h = Math.round(bitmap.height * scale);
+      const canvas = new OffscreenCanvas(w, h);
+      const ctx = canvas.getContext('2d');
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(bitmap, 0, 0, w, h);
+      bitmap.close();
+      if (type === 'image/png') {
+        if (!self.UPNG) { self.window = self; importScripts(...PNG_LIBS); }
+        const px = ctx.getImageData(0, 0, w, h).data;
+        return new Uint8Array(UPNG.encode([px.buffer], w, h, colors));
+      }
+      const blob = await canvas.convertToBlob({ type, quality });
+      return new Uint8Array(await blob.arrayBuffer());
+    }
+
     let compiled;
     async function getModule() {
       if (!compiled) {
@@ -182,8 +209,14 @@
       }
       return compiled;
     }
-    onmessage = async ({ data: { id, bytes, preset, dpi } }) => {
+    onmessage = async ({ data }) => {
+      const { id, bytes, preset, dpi } = data;
       try {
+        if (data.type !== 'application/pdf') {
+          const out = await shrinkImage(data);
+          postMessage({ type: 'done', id, out }, [out.buffer]);
+          return;
+        }
         const mod = await getModule();
         let total = 0;
         const onLine = (s) => {
@@ -224,11 +257,16 @@
     : n < 1048576 ? (n / 1024).toFixed(0) + ' KB'
     : (n / 1048576).toFixed(n < 10485760 ? 2 : 1) + ' MB';
   const level = () => LEVELS[document.querySelector('input[name=level]:checked').value];
-  const outName = (name) => name.replace(/\.pdf$/i, '') + '_xxs.pdf';
+  const outName = (name) => name.replace(/(\.[^.]+)?$/, (ext) => '_xxs' + ext);
+  // Trust the extension when the browser leaves file.type empty.
+  const TYPES = { pdf: 'application/pdf', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp' };
+  const typeOf = (file) => Object.values(TYPES).includes(file.type) ? file.type
+    : TYPES[(file.name.split('.').pop() || '').toLowerCase()];
 
   function add(files) {
     for (const file of files) {
-      if (!/\.pdf$/i.test(file.name) && file.type !== 'application/pdf') continue;
+      const type = typeOf(file);
+      if (!type) continue;
       const id = nextId++;
       const li = document.createElement('li');
       li.className = 'file';
@@ -236,7 +274,7 @@
       li.querySelector('.name').textContent = file.name;
       li.querySelector('.meta').textContent = fmt(file.size);
       list.prepend(li);
-      const job = { id, file, li, ...level() };
+      const job = { id, file, type, li, ...level() };
       jobs.set(id, job);
       queue.push(job);
     }
@@ -251,7 +289,8 @@
     job.li.querySelector('.wait').textContent = '줄이는 중…';
     job.li.querySelector('.bar').style.width = '4%';
     const bytes = await job.file.arrayBuffer();
-    worker.postMessage({ id: job.id, bytes, preset: job.preset, dpi: job.dpi }, [bytes]);
+    const { id, type, preset, dpi, edge, quality, colors } = job;
+    worker.postMessage({ id, bytes, type, preset, dpi, edge, quality, colors }, [bytes]);
   }
 
   worker.onmessage = ({ data }) => {
@@ -275,7 +314,7 @@
       const before = job.file.size;
       // Some PDFs are already lean; never hand back something bigger.
       const smaller = data.out.length < before;
-      const blob = smaller ? new Blob([data.out], { type: 'application/pdf' }) : job.file;
+      const blob = smaller ? new Blob([data.out], { type: job.type }) : job.file;
       job.url = URL.createObjectURL(blob);
       job.name = smaller ? outName(job.file.name) : job.file.name;
       const pct = Math.round((1 - blob.size / before) * 100);
@@ -288,7 +327,9 @@
       li.querySelector('.bar').style.width = '0';
     } else if (data.type === 'error') {
       li.classList.add('err');
-      li.querySelector('.meta').textContent = '줄이지 못했어요 — 암호가 걸렸거나 손상된 파일일 수 있어요';
+      li.querySelector('.meta').textContent = job.type === 'application/pdf'
+        ? '줄이지 못했어요 — 암호가 걸렸거나 손상된 파일일 수 있어요'
+        : '줄이지 못했어요 — 이 브라우저가 읽지 못하는 이미지예요';
       li.querySelector('.act').innerHTML = '';
       li.querySelector('.bar').style.width = '0';
       console.error(data.message);
