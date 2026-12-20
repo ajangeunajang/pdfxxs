@@ -129,20 +129,20 @@
 <body>
 <main>
   <h1>pdfxxs</h1>
-  <p class="lede">PDF·이미지 용량 줄이기.</p>
+  <p class="lede">PDF·이미지·영상 용량 줄이기.</p>
 
   <div class="levels" role="radiogroup" aria-label="압축 강도">
     <input type="radio" name="level" id="lv-low" value="low">
-    <label for="lv-low"><b>가볍게</b><span>인쇄용</span><span>300dpi</span><span>4000px</span></label>
+    <label for="lv-low"><b>가볍게</b><span>인쇄용</span><span>300dpi</span><span>4000px</span><span>1080p</span></label>
     <input type="radio" name="level" id="lv-mid" value="mid" checked>
-    <label for="lv-mid"><b>보통</b><span>화면용</span><span>150dpi</span><span>2560px</span></label>
+    <label for="lv-mid"><b>보통</b><span>화면용</span><span>150dpi</span><span>2560px</span><span>720p</span></label>
     <input type="radio" name="level" id="lv-high" value="high">
-    <label for="lv-high"><b>최대</b><span>메일용</span><span>72dpi</span><span>1600px</span></label>
+    <label for="lv-high"><b>최대</b><span>메일용</span><span>72dpi</span><span>1600px</span><span>480p</span></label>
   </div>
 
   <label class="drop" id="drop">
-    <input type="file" id="pick" accept="application/pdf,.pdf,image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" multiple>
-    <div><strong>PDF나 이미지를 여기에 놓거나 눌러서 고르세요</strong>JPG · PNG · WebP, 여러 개도 한 번에 돼요</div>
+    <input type="file" id="pick" accept="application/pdf,.pdf,image/jpeg,image/png,image/webp,image/heic,image/heif,.jpg,.jpeg,.png,.webp,.heic,.heif,video/*,.mp4,.m4v,.mov,.webm,.mkv" multiple>
+    <div><strong>PDF, 이미지, 영상을 여기에 놓거나 눌러서 고르세요</strong>JPG · PNG · WebP · HEIC · MP4 · MOV, 여러 개도 한 번에 돼요</div>
   </label>
   <p class="engine" id="engine"></p>
 
@@ -160,29 +160,56 @@
 </footer>
 
 <script>
-  // Everything runs inside a Web Worker. PDFs go through Ghostscript compiled to
+  // PDFs and images are handled inside a Web Worker. PDFs go through Ghostscript compiled to
   // WebAssembly, so text stays text and only images and fonts are slimmed down.
   // Photos are resized and re-encoded; PNGs keep their format and transparency
-  // and are reduced to a smaller colour palette by UPNG.
+  // and are reduced to a smaller colour palette by UPNG. HEIC photos can't be
+  // written back as HEIC in a browser, so they come out as JPG; browsers that
+  // can't read HEIC themselves (anything but Safari) get libheif in WebAssembly.
   const GS = 'https://cdn.jsdelivr.net/npm/@jspawn/ghostscript-wasm@0.0.2/';
   const PNG_LIBS = [
     'https://cdn.jsdelivr.net/npm/pako@1.0.11/dist/pako.min.js',
     'https://cdn.jsdelivr.net/npm/upng-js@2.1.0/UPNG.js',
   ];
+  const HEIF = 'https://cdn.jsdelivr.net/npm/libheif-js@1.23.7/libheif-wasm/libheif-bundle.js';
+  const isHeif = (type) => type === 'image/heic' || type === 'image/heif';
 
-  // edge: longest side in pixels; quality: JPEG/WebP; colors: PNG palette size (0 = lossless).
+  // edge: longest side in pixels; quality: JPEG/WebP; colors: PNG palette size (0 = lossless);
+  // short: video's shorter side in pixels; videoQuality: Mediabunny's quality preset.
   const LEVELS = {
-    low:  { preset: '/printer', dpi: 300, edge: 4000, quality: .85, colors: 0 },
-    mid:  { preset: '/ebook',   dpi: 150, edge: 2560, quality: .75, colors: 256 },
-    high: { preset: '/screen',  dpi: 72,  edge: 1600, quality: .6,  colors: 128 },
+    low:  { preset: '/printer', dpi: 300, edge: 4000, quality: .85, colors: 0,   short: 1080, videoQuality: 'QUALITY_HIGH' },
+    mid:  { preset: '/ebook',   dpi: 150, edge: 2560, quality: .75, colors: 256, short: 720,  videoQuality: 'QUALITY_MEDIUM' },
+    high: { preset: '/screen',  dpi: 72,  edge: 1600, quality: .6,  colors: 128, short: 480,  videoQuality: 'QUALITY_LOW' },
   };
 
   const workerSrc = `
     const GS = ${JSON.stringify(GS)};
     const PNG_LIBS = ${JSON.stringify(PNG_LIBS)};
+    const HEIF = ${JSON.stringify(HEIF)};
+    const isHeif = ${isHeif.toString()};
+    let heif;
 
-    async function shrinkImage({ bytes, type, edge, quality, colors }) {
-      const bitmap = await createImageBitmap(new Blob([bytes], { type }));
+    async function decode(bytes, type) {
+      try {
+        return await createImageBitmap(new Blob([bytes], { type }));
+      } catch (e) {
+        if (!isHeif(type)) throw e;
+      }
+      if (!heif) {
+        importScripts(HEIF);
+        heif = await libheif();
+      }
+      const decoder = new heif.HeifDecoder();
+      const img = decoder.decode(new Uint8Array(bytes))[0];
+      if (!img) throw new Error('no image in HEIC');
+      const px = new ImageData(img.get_width(), img.get_height());
+      await new Promise((ok, fail) => img.display(px, (d) => d ? ok() : fail(new Error('HEIC decode failed'))));
+      if (img.free) img.free();
+      return createImageBitmap(px);
+    }
+
+    async function shrinkImage({ bytes, type, outType, edge, quality, colors }) {
+      const bitmap = await decode(bytes, type);
       const scale = Math.min(1, edge / Math.max(bitmap.width, bitmap.height));
       const w = Math.round(bitmap.width * scale), h = Math.round(bitmap.height * scale);
       const canvas = new OffscreenCanvas(w, h);
@@ -190,12 +217,12 @@
       ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(bitmap, 0, 0, w, h);
       bitmap.close();
-      if (type === 'image/png') {
+      if (outType === 'image/png') {
         if (!self.UPNG) { self.window = self; importScripts(...PNG_LIBS); }
         const px = ctx.getImageData(0, 0, w, h).data;
         return new Uint8Array(UPNG.encode([px.buffer], w, h, colors));
       }
-      const blob = await canvas.convertToBlob({ type, quality });
+      const blob = await canvas.convertToBlob({ type: outType, quality });
       return new Uint8Array(await blob.arrayBuffer());
     }
 
@@ -257,11 +284,19 @@
     : n < 1048576 ? (n / 1024).toFixed(0) + ' KB'
     : (n / 1048576).toFixed(n < 10485760 ? 2 : 1) + ' MB';
   const level = () => LEVELS[document.querySelector('input[name=level]:checked').value];
-  const outName = (name) => name.replace(/(\.[^.]+)?$/, (ext) => '_xxs' + ext);
+  // Formats a browser can't write back (HEIC, MOV, WebM…) come out in the closest universal one.
+  const EXT = { 'image/jpeg': ['.jpg', 'JPG'], 'video/mp4': ['.mp4', 'MP4'] };
+  const outName = (name, outType) => name.replace(/(\.[^.]+)?$/, (ext) => '_xxs' + (outType ? EXT[outType][0] : ext));
   // Trust the extension when the browser leaves file.type empty.
-  const TYPES = { pdf: 'application/pdf', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp' };
+  const TYPES = {
+    pdf: 'application/pdf',
+    jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', heic: 'image/heic', heif: 'image/heif',
+    mp4: 'video/mp4', m4v: 'video/x-m4v', mov: 'video/quicktime', webm: 'video/webm', mkv: 'video/x-matroska',
+  };
   const typeOf = (file) => Object.values(TYPES).includes(file.type) ? file.type
     : TYPES[(file.name.split('.').pop() || '').toLowerCase()];
+  const isVideo = (type) => type.startsWith('video/');
+  const outTypeOf = (type) => isHeif(type) ? 'image/jpeg' : isVideo(type) ? 'video/mp4' : type;
 
   function add(files) {
     for (const file of files) {
@@ -274,7 +309,7 @@
       li.querySelector('.name').textContent = file.name;
       li.querySelector('.meta').textContent = fmt(file.size);
       list.prepend(li);
-      const job = { id, file, type, li, ...level() };
+      const job = { id, file, type, outType: outTypeOf(type), li, ...level() };
       jobs.set(id, job);
       queue.push(job);
     }
@@ -288,9 +323,45 @@
     const job = queue.shift();
     job.li.querySelector('.wait').textContent = '줄이는 중…';
     job.li.querySelector('.bar').style.width = '4%';
+    if (isVideo(job.type)) {
+      shrinkVideo(job).then((out) => finish(job, { type: 'done', out }), (e) => finish(job, { type: 'error', message: String(e && e.message || e) }));
+      return;
+    }
     const bytes = await job.file.arrayBuffer();
-    const { id, type, preset, dpi, edge, quality, colors } = job;
-    worker.postMessage({ id, bytes, type, preset, dpi, edge, quality, colors }, [bytes]);
+    const { id, type, outType, preset, dpi, edge, quality, colors } = job;
+    worker.postMessage({ id, bytes, type, outType, preset, dpi, edge, quality, colors }, [bytes]);
+  }
+
+  // Video goes through WebCodecs, so the browser's own (usually hardware) encoder does
+  // the heavy lifting. Mediabunny reads MP4/MOV/WebM/MKV and writes an H.264 MP4.
+  const MEDIABUNNY = 'https://cdn.jsdelivr.net/npm/mediabunny@1.66.8/dist/bundles/mediabunny.min.mjs';
+  async function shrinkVideo(job) {
+    if (!('VideoEncoder' in window)) throw new Error('no-webcodecs');
+    const mb = await import(MEDIABUNNY);
+    const input = new mb.Input({ source: new mb.BlobSource(job.file), formats: mb.ALL_FORMATS });
+    const target = new mb.BufferTarget();
+    const output = new mb.Output({ format: new mb.Mp4OutputFormat({ fastStart: 'in-memory' }), target });
+    const quality = mb[job.videoQuality];
+    const conversion = await mb.Conversion.init({
+      input, output,
+      video: (track) => {
+        const w = track.displayWidth, h = track.displayHeight;
+        const s = Math.min(1, job.short / Math.min(w, h));
+        const even = (n) => Math.max(2, Math.round(n * s / 2) * 2);
+        return { width: even(w), height: even(h), fit: 'contain', codec: 'avc', quality, forceTranscode: true };
+      },
+      // Leave audio alone: AAC is copied as is, anything else is re-encoded for MP4.
+    });
+    // A silently dropped sound track would be worse than no result at all.
+    if (!conversion.isValid || conversion.discardedTracks.length) {
+      throw new Error('tracks: ' + conversion.discardedTracks.map((t) => t.track.type + ':' + t.reason).join(', '));
+    }
+    conversion.onProgress = (p) => {
+      job.li.querySelector('.bar').style.width = Math.max(4, p * 100) + '%';
+      job.li.querySelector('.wait').textContent = Math.round(p * 100) + '%';
+    };
+    await conversion.execute();
+    return new Uint8Array(target.buffer);
   }
 
   worker.onmessage = ({ data }) => {
@@ -299,44 +370,54 @@
       return;
     }
     const job = jobs.get(data.id);
-    if (!job) {
-      // The list was cleared while this file was still running.
-      if (data.type !== 'progress') { busy = false; pump(); }
+    if (job && data.type === 'progress') {
+      job.li.querySelector('.bar').style.width = Math.max(4, data.done / data.total * 100) + '%';
+      job.li.querySelector('.wait').textContent = data.done + ' / ' + data.total + '쪽';
       return;
     }
+    if (data.type !== 'progress') finish(job, data);
+  };
+
+  function finish(job, data) {
+    busy = false;
+    // The list may have been cleared while this file was still running.
+    if (job && jobs.get(job.id) === job) render(job, data);
+    pump();
+  }
+
+  function render(job, data) {
     const { li } = job;
-    if (data.type === 'progress') {
-      li.querySelector('.bar').style.width = Math.max(4, data.done / data.total * 100) + '%';
-      li.querySelector('.wait').textContent = data.done + ' / ' + data.total + '쪽';
-      return;
-    }
-    if (data.type === 'done') {
-      const before = job.file.size;
-      // Some PDFs are already lean; never hand back something bigger.
-      const smaller = data.out.length < before;
-      const blob = smaller ? new Blob([data.out], { type: job.type }) : job.file;
-      job.url = URL.createObjectURL(blob);
-      job.name = smaller ? outName(job.file.name) : job.file.name;
-      const pct = Math.round((1 - blob.size / before) * 100);
-      li.querySelector('.meta').innerHTML = smaller
-        ? fmt(before) + ' → ' + fmt(blob.size) + ' <span class="gain">−' + pct + '%</span>'
-        : fmt(before) + ' · 이미 충분히 작아서 원본 그대로예요';
-      li.querySelector('.act').innerHTML = '<a class="dl">저장</a>';
-      const a = li.querySelector('a.dl');
-      a.href = job.url; a.download = job.name;
-      li.querySelector('.bar').style.width = '0';
-    } else if (data.type === 'error') {
+    li.querySelector('.bar').style.width = '0';
+    if (data.type === 'error') {
       li.classList.add('err');
-      li.querySelector('.meta').textContent = job.type === 'application/pdf'
-        ? '줄이지 못했어요 — 암호가 걸렸거나 손상된 파일일 수 있어요'
+      li.querySelector('.meta').textContent = data.message === 'no-webcodecs'
+        ? '이 브라우저에서는 영상을 줄일 수 없어요 — 최신 Chrome이나 Safari에서 해 주세요'
+        : job.type === 'application/pdf' ? '줄이지 못했어요 — 암호가 걸렸거나 손상된 파일일 수 있어요'
+        : isVideo(job.type) ? '줄이지 못했어요 — 이 브라우저가 다루지 못하는 영상 형식이에요'
         : '줄이지 못했어요 — 이 브라우저가 읽지 못하는 이미지예요';
       li.querySelector('.act').innerHTML = '';
-      li.querySelector('.bar').style.width = '0';
       console.error(data.message);
+      return;
     }
-    busy = false;
-    pump();
-  };
+    const before = job.file.size;
+    // Some files are already lean; never hand back something bigger, except when
+    // the format changed (HEIC → JPG, MOV → MP4): then the new format is part of the point.
+    const convert = job.outType !== job.type && EXT[job.outType];
+    const smaller = data.out.length < before;
+    const use = smaller || convert;
+    const blob = use ? new Blob([data.out], { type: job.outType }) : job.file;
+    job.url = URL.createObjectURL(blob);
+    job.name = use ? outName(job.file.name, convert && job.outType) : job.file.name;
+    const pct = Math.round(Math.abs(1 - blob.size / before) * 100);
+    const label = convert ? ' ' + EXT[job.outType][1] : '';
+    li.querySelector('.meta').innerHTML = !use
+      ? fmt(before) + ' · 이미 충분히 작아서 원본 그대로예요'
+      : fmt(before) + ' → ' + fmt(blob.size) + label
+        + (smaller ? ' <span class="gain">−' + pct + '%</span>' : ' ·' + label + '로 바꾸면서 조금 커졌어요');
+    li.querySelector('.act').innerHTML = '<a class="dl">저장</a>';
+    const a = li.querySelector('a.dl');
+    a.href = job.url; a.download = job.name;
+  }
 
   const drop = $('#drop');
   $('#pick').addEventListener('change', (e) => { add(e.target.files); e.target.value = ''; });
