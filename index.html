@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="format-detection" content="telephone=no, email=no, address=no">
+<title>pdfxxs</title>
+<meta name="description" content="PDF 용량 줄이기 — 파일은 브라우저 밖으로 나가지 않아요">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%A4%8F%3C/text%3E%3C/svg%3E">
+<script>
+  // A new soft hue on every visit; lightness and chroma stay fixed in the CSS tokens.
+  document.documentElement.style.setProperty('--hue', Math.floor(Math.random() * 360));
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #ededed;
+    --hue: 290;
+    --fg: oklch(.6 .09 var(--hue));
+    --ink: #222;
+    --muted: #8a8a8a;
+    --ash: #c4c4c4;
+    --card: #f6f6f6;
+    --font: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+    --sym: -apple-system, BlinkMacSystemFont, "Segoe UI", "Apple SD Gothic Neo", sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #1a1a1a;
+      --fg: oklch(.8 .07 var(--hue));
+      --ink: #e6e6e6;
+      --muted: #7a7a7a;
+      --ash: #3a3a3a;
+      --card: #222;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  html { background: var(--bg); }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--font);
+    font-size: 14px;
+    line-height: 1.6;
+    word-break: keep-all;
+    overflow-wrap: break-word;
+    -webkit-tap-highlight-color: transparent;
+    min-height: 100dvh;
+    display: flex;
+    flex-direction: column;
+  }
+  main {
+    flex: 1;
+    width: 100%;
+    max-width: 560px;
+    margin: 0 auto;
+    padding: max(48px, env(safe-area-inset-top)) 16px 0;
+  }
+  h1 { margin: 0; font-size: 22px; font-weight: 600; color: var(--fg); letter-spacing: -.01em; }
+  .lede { margin: 4px 0 28px; color: var(--muted); font-size: 13px; }
+
+  /* Level picker */
+  .levels { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 12px; }
+  .levels input { position: absolute; opacity: 0; pointer-events: none; }
+  .levels label {
+    display: block; padding: 10px 12px; border: 1px solid var(--ash); border-radius: 10px;
+    cursor: pointer; transition: border-color .15s, background .15s;
+  }
+  .levels label b { display: block; font-weight: 600; }
+  .levels label span { display: block; font-size: 12px; color: var(--muted); }
+  .levels input:checked + label { border-color: var(--fg); background: var(--card); }
+  .levels input:checked + label b { color: var(--fg); }
+  .levels input:focus-visible + label { outline: 2px solid var(--fg); outline-offset: 2px; }
+
+  /* Drop zone */
+  .drop {
+    display: grid; place-items: center; text-align: center;
+    min-height: 180px; padding: 24px;
+    border: 1.5px dashed var(--ash); border-radius: 14px;
+    color: var(--muted); cursor: pointer;
+    transition: border-color .15s, color .15s, background .15s;
+  }
+  .drop:hover, .drop.over { border-color: var(--fg); color: var(--fg); background: var(--card); }
+  .drop strong { display: block; color: var(--ink); font-weight: 600; margin-bottom: 2px; }
+  .drop.over strong { color: var(--fg); }
+  .drop input { display: none; }
+
+  .engine { margin: 10px 0 0; font-size: 12px; color: var(--muted); min-height: 1.6em; }
+
+  /* File list */
+  ul.files { list-style: none; margin: 24px 0 0; padding: 0; display: grid; gap: 8px; }
+  .file {
+    position: relative; overflow: hidden;
+    display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; align-items: center;
+    padding: 12px 14px; border-radius: 12px; background: var(--card);
+  }
+  .file .bar {
+    position: absolute; left: 0; bottom: 0; height: 2px; width: 0;
+    background: var(--fg); transition: width .2s;
+  }
+  .file .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; word-break: normal; }
+  .file .meta { grid-column: 1; font-size: 12px; color: var(--muted); }
+  .file .meta .gain { color: var(--fg); font-weight: 600; }
+  .file .act { grid-column: 2; grid-row: 1 / span 2; }
+  .file a.dl, button.all {
+    display: inline-block; padding: 6px 12px; border-radius: 8px;
+    font: inherit; font-size: 13px; text-decoration: none;
+    color: var(--bg); background: var(--fg); border: 0; cursor: pointer;
+  }
+  .file .wait { font-size: 12px; color: var(--muted); }
+  .file.err .meta { color: #c0392b; }
+  .tools { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; font-size: 12px; color: var(--muted); }
+  .tools[hidden] { display: none; }
+  button.ghost { font: inherit; font-size: 12px; color: var(--muted); background: none; border: 0; padding: 0; cursor: pointer; border-bottom: 1px dotted currentColor; }
+
+  footer {
+    width: 100%; max-width: 560px; margin: 0 auto;
+    padding: 48px 16px max(24px, env(safe-area-inset-bottom));
+    color: var(--muted); font-size: 13px; line-height: 1.7; text-align: center;
+  }
+  footer p { margin: 0; }
+  footer .sym { font-family: var(--sym); }
+  footer a { color: inherit; text-decoration: none; border-bottom: 1px dotted currentColor; padding-bottom: 1px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>pdfxxs</h1>
+  <p class="lede">PDF 용량 줄이기. 파일은 브라우저 밖으로 나가지 않아요.</p>
+
+  <div class="levels" role="radiogroup" aria-label="압축 강도">
+    <input type="radio" name="level" id="lv-low" value="low">
+    <label for="lv-low"><b>가볍게</b><span>인쇄용</span><span>300dpi</span></label>
+    <input type="radio" name="level" id="lv-mid" value="mid" checked>
+    <label for="lv-mid"><b>보통</b><span>화면용</span><span>150dpi</span></label>
+    <input type="radio" name="level" id="lv-high" value="high">
+    <label for="lv-high"><b>최대</b><span>메일용</span><span>72dpi</span></label>
+  </div>
+
+  <label class="drop" id="drop">
+    <input type="file" id="pick" accept="application/pdf,.pdf" multiple>
+    <div><strong>PDF를 여기에 놓거나 눌러서 고르세요</strong>여러 개도 한 번에 돼요</div>
+  </label>
+  <p class="engine" id="engine"></p>
+
+  <ul class="files" id="files"></ul>
+  <div class="tools" id="tools" hidden>
+    <button class="ghost" id="clear" type="button">목록 비우기</button>
+    <button class="all" id="all" type="button">모두 저장</button>
+  </div>
+</main>
+
+<footer>
+  <p><span class="sym">©</span> 2026. pdfxxs. All rights reserved.</p>
+  <p>Inquiries <span class="sym">☞</span> ajangeunajang@gmail.com</p>
+  <p>Design and Developed by <a href="https://www.ajangeunajang.com/" target="_blank" rel="noopener">Euna Jang</a></p>
+</footer>
+
+<script>
+  // Ghostscript compiled to WebAssembly does the work, inside a Web Worker,
+  // so text stays text and only images and fonts are slimmed down.
+  const GS = 'https://cdn.jsdelivr.net/npm/@jspawn/ghostscript-wasm@0.0.2/';
+
+  const LEVELS = {
+    low:  { preset: '/printer', dpi: 300 },
+    mid:  { preset: '/ebook',   dpi: 150 },
+    high: { preset: '/screen',  dpi: 72 },
+  };
+
+  const workerSrc = `
+    const GS = ${JSON.stringify(GS)};
+    let compiled;
+    async function getModule() {
+      if (!compiled) {
+        postMessage({ type: 'engine', state: 'loading' });
+        importScripts(GS + 'gs.js');
+        compiled = await WebAssembly.compileStreaming(fetch(GS + 'gs.wasm'));
+        postMessage({ type: 'engine', state: 'ready' });
+      }
+      return compiled;
+    }
+    onmessage = async ({ data: { id, bytes, preset, dpi } }) => {
+      try {
+        const mod = await getModule();
+        let total = 0;
+        const onLine = (s) => {
+          let m = s.match(/through (\\d+)/); if (m) total = +m[1];
+          m = s.match(/^Page (\\d+)/); if (m && total) postMessage({ type: 'progress', id, done: +m[1], total });
+        };
+        const gs = await Module({
+          print: onLine, printErr: () => {},
+          instantiateWasm: (imports, cb) => { WebAssembly.instantiate(mod, imports).then((inst) => cb(inst)); return {}; },
+        });
+        gs.FS.writeFile('/in.pdf', new Uint8Array(bytes));
+        const res = String(dpi);
+        const code = gs.callMain([
+          '-sDEVICE=pdfwrite', '-dCompatibilityLevel=1.5', '-dPDFSETTINGS=' + preset,
+          '-dNOPAUSE', '-dBATCH', '-dSAFER',
+          '-dDetectDuplicateImages=true', '-dCompressFonts=true', '-dSubsetFonts=true',
+          '-dDownsampleColorImages=true', '-dColorImageResolution=' + res, '-dColorImageDownsampleThreshold=1.0',
+          '-dDownsampleGrayImages=true',  '-dGrayImageResolution=' + res,  '-dGrayImageDownsampleThreshold=1.0',
+          '-dDownsampleMonoImages=true',  '-dMonoImageResolution=' + Math.max(dpi * 2, 300),
+          '-sOutputFile=/out.pdf', '/in.pdf',
+        ]);
+        if (code) throw new Error('ghostscript exit ' + code);
+        const out = gs.FS.readFile('/out.pdf');
+        postMessage({ type: 'done', id, out }, [out.buffer]);
+      } catch (e) {
+        postMessage({ type: 'error', id, message: String(e && e.message || e) });
+      }
+    };
+  `;
+  const worker = new Worker(URL.createObjectURL(new Blob([workerSrc], { type: 'text/javascript' })));
+
+  const $ = (s) => document.querySelector(s);
+  const list = $('#files'), engine = $('#engine'), tools = $('#tools');
+  const jobs = new Map();
+  let nextId = 0, queue = [], busy = false;
+
+  const fmt = (n) => n < 1024 ? n + ' B'
+    : n < 1048576 ? (n / 1024).toFixed(0) + ' KB'
+    : (n / 1048576).toFixed(n < 10485760 ? 2 : 1) + ' MB';
+  const level = () => LEVELS[document.querySelector('input[name=level]:checked').value];
+  const outName = (name) => name.replace(/\.pdf$/i, '') + '_xxs.pdf';
+
+  function add(files) {
+    for (const file of files) {
+      if (!/\.pdf$/i.test(file.name) && file.type !== 'application/pdf') continue;
+      const id = nextId++;
+      const li = document.createElement('li');
+      li.className = 'file';
+      li.innerHTML = '<div class="name"></div><div class="meta"></div><div class="act"><span class="wait">대기 중</span></div><div class="bar"></div>';
+      li.querySelector('.name').textContent = file.name;
+      li.querySelector('.meta').textContent = fmt(file.size);
+      list.prepend(li);
+      const job = { id, file, li, ...level() };
+      jobs.set(id, job);
+      queue.push(job);
+    }
+    tools.hidden = jobs.size === 0;
+    pump();
+  }
+
+  async function pump() {
+    if (busy || !queue.length) return;
+    busy = true;
+    const job = queue.shift();
+    job.li.querySelector('.wait').textContent = '줄이는 중…';
+    job.li.querySelector('.bar').style.width = '4%';
+    const bytes = await job.file.arrayBuffer();
+    worker.postMessage({ id: job.id, bytes, preset: job.preset, dpi: job.dpi }, [bytes]);
+  }
+
+  worker.onmessage = ({ data }) => {
+    if (data.type === 'engine') {
+      engine.textContent = data.state === 'loading' ? '처음 한 번은 압축 엔진(약 16MB)을 받아와요…' : '';
+      return;
+    }
+    const job = jobs.get(data.id);
+    if (!job) {
+      // The list was cleared while this file was still running.
+      if (data.type !== 'progress') { busy = false; pump(); }
+      return;
+    }
+    const { li } = job;
+    if (data.type === 'progress') {
+      li.querySelector('.bar').style.width = Math.max(4, data.done / data.total * 100) + '%';
+      li.querySelector('.wait').textContent = data.done + ' / ' + data.total + '쪽';
+      return;
+    }
+    if (data.type === 'done') {
+      const before = job.file.size;
+      // Some PDFs are already lean; never hand back something bigger.
+      const smaller = data.out.length < before;
+      const blob = smaller ? new Blob([data.out], { type: 'application/pdf' }) : job.file;
+      job.url = URL.createObjectURL(blob);
+      job.name = smaller ? outName(job.file.name) : job.file.name;
+      const pct = Math.round((1 - blob.size / before) * 100);
+      li.querySelector('.meta').innerHTML = smaller
+        ? fmt(before) + ' → ' + fmt(blob.size) + ' <span class="gain">−' + pct + '%</span>'
+        : fmt(before) + ' · 이미 충분히 작아서 원본 그대로예요';
+      li.querySelector('.act').innerHTML = '<a class="dl">저장</a>';
+      const a = li.querySelector('a.dl');
+      a.href = job.url; a.download = job.name;
+      li.querySelector('.bar').style.width = '0';
+    } else if (data.type === 'error') {
+      li.classList.add('err');
+      li.querySelector('.meta').textContent = '줄이지 못했어요 — 암호가 걸렸거나 손상된 파일일 수 있어요';
+      li.querySelector('.act').innerHTML = '';
+      li.querySelector('.bar').style.width = '0';
+      console.error(data.message);
+    }
+    busy = false;
+    pump();
+  };
+
+  const drop = $('#drop');
+  $('#pick').addEventListener('change', (e) => { add(e.target.files); e.target.value = ''; });
+  ['dragenter', 'dragover'].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.add('over'); }));
+  ['dragleave', 'drop'].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.remove('over'); }));
+  drop.addEventListener('drop', (e) => add(e.dataTransfer.files));
+  // A file dropped anywhere else on the page shouldn't navigate away from it.
+  window.addEventListener('dragover', (e) => e.preventDefault());
+  window.addEventListener('drop', (e) => { e.preventDefault(); if (!drop.contains(e.target)) add(e.dataTransfer.files); });
+
+  $('#all').addEventListener('click', () => {
+    let i = 0;
+    for (const job of jobs.values()) {
+      if (!job.url) continue;
+      setTimeout(() => { const a = document.createElement('a'); a.href = job.url; a.download = job.name; a.click(); }, i++ * 300);
+    }
+  });
+  $('#clear').addEventListener('click', () => {
+    for (const job of jobs.values()) if (job.url) URL.revokeObjectURL(job.url);
+    queue = [];
+    jobs.clear();
+    list.innerHTML = '';
+    tools.hidden = true;
+  });
+</script>
+</body>
+</html>
